@@ -62,12 +62,43 @@ int mysock = 0;
 volatile double fps2 = 0;
 volatile bool terminate = 0;
 
+
+
 struct
 {
 	Handle sync;
 	double fps;
 	in_addr_t ip;
 } config = {.fps = 125};
+
+
+typedef struct {
+	u32 seqNr;
+	InputState inputs;
+} InputMessage;
+
+typedef struct {
+	u32 keys;
+	touchPosition touch; // 32 bit
+	circlePosition circle; // 32 bit
+	circlePosition cstick; // 32 bit
+} InputState;
+
+void loadInputRecord(InputState* ptr, bool isNew3ds) {
+	hidScanInput();
+	ptr->keys = hidKeysHeld();
+	hidTouchRead(&ptr->touch);
+	hidCircleRead(&ptr->circle);
+	if (isNew3ds) {
+		hidCstickRead(&ptr->cstick);
+	}
+}
+
+bool isNewEntry(InputMessage* old, InputState* new) {
+	if (old->seqNr == 0) return true;
+	bool isUnchanged = memcmp(&old->inputs, new, sizeof(InputState));
+	return !isUnchanged;
+}
 
 void myThreadFunc(void *arg)
 {
@@ -76,6 +107,7 @@ void myThreadFunc(void *arg)
 	struct timespec *oldFrameTime = alloca(sizeof(struct timespec));
 	bool isOldFrameTimeSet = false;
 
+	
 	// Measure
 	struct timespec *sendTime = alloca(sizeof(struct timespec));
 	struct timespec *oldSendTime = alloca(sizeof(struct timespec));
@@ -88,16 +120,18 @@ void myThreadFunc(void *arg)
 	int bufferLen = sizeof(u32) + sizeof(s16) * 6 + sizeof(u32);
 	char *buffer = alloca(bufferLen);
 	char *oldBuffer = alloca(bufferLen);
-	u32 seqNr = 0;
+	u32 seqNr = 1;
 
 	bool isnew3ds = 0;
 	APT_CheckNew3DS((bool *)&isnew3ds);
 
+	InputState lastEntries[5] = {0};
+	
 	printf("Hello From Thread\n");
 	struct sockaddr_in myAddr = {
-					.sin_family = AF_INET,
-					.sin_port = htons(port),
-				};
+		.sin_family = AF_INET,
+		.sin_port = htons(port),
+	};
 	while (!terminate)
 	{
 
@@ -105,97 +139,54 @@ void myThreadFunc(void *arg)
 		s64 fps = config.fps;
 		myAddr.sin_addr.s_addr = config.ip;
 		svcReleaseMutex(config.sync);
-		s64 period_us = (s64)(1000000.0 / fps);
-		clock_gettime(CLOCK_MONOTONIC, frameTime);
+		s64 period_us = (s64)(1000000000.0 / fps);
 
-		if (isOldFrameTimeSet)
+		hidScanInput();
+
+		InputState rcd = {0};
+		loadInputRecord(&rcd, isnew3ds);
+
+		
+
+		int offset = 0;
+
+
+
+		// Copy into buffer
+		COPY_INTO(buffer, htonl(kHeld), &offset);
+
+		s16 stickMasks[] = {pos.dx, pos.dy, cstick.dx, cstick.dy, touch.px, touch.py};
+		for (int i = 0; i < 6; i++)
+			COPY_INTO(buffer, htons(stickMasks[i]), &offset);
+
+		// whether the buffer has been changed. Ignores the sequence number (-sizeof(u32))
+		bool changed = !isOldBufferSet || memcmp(buffer, oldBuffer, bufferLen - sizeof(u32)) != 0;
+		// if buffer is different from old buffer or old buffer is not set, send it
+		if (changed)
 		{
-			s64 elapsed_us = difftimespec_us(frameTime, oldFrameTime);
-			remaining_us -= elapsed_us;
-			double fps = 1000000.0 / elapsed_us;
+			seqNr++;
+			COPY_INTO(buffer, htonl(seqNr), &offset);
+
+			// printf("\nkDown: %lu\nkHeld: %lu\nX: %d, Y: %d\n", kDown, kHeld, pos.dx, pos.dy);
+
+			// send
+
+			int sentBytes = sendto(mysock, buffer, bufferLen, 0, (const struct sockaddr *)&myAddr, sizeof(myAddr));
+
+			/*
+			if (sentBytes >= 0)
+				printf("Sent %d bytes\n", sentBytes);
+			else
+				printf("Failed to send. Error: %i\n", errno);
+			*/
+
+			isOldBufferSet = true;
+			swap(buffer, oldBuffer);
 		}
-
-		swap(frameTime, oldFrameTime);
-		isOldFrameTimeSet = true;
-
-		if (remaining_us <= 0)
-		{
-
-			clock_gettime(CLOCK_MONOTONIC, sendTime);
-			if (isOldSendTimeSet)
-			{
-				s64 elapsed_us = difftimespec_us(sendTime, oldSendTime);
-				double fps = 1000000.0 / elapsed_us;
-				// printf("FPS: %.5f\n", fps);
-			}
-			swap(sendTime, oldSendTime);
-			isOldSendTimeSet = true;
-
-			remaining_us += period_us;
-			if (remaining_us <= 0)
-			{
-				remaining_us = period_us;
-			}
-
-			hidScanInput();
-
-			// Buttons
-			u32 kDown = hidKeysDown(); // For Sending
-			u32 kHeld = hidKeysHeld(); // For handling user input
-
-			touchPosition touch;
-
-			// Read the touch screen coordinates
-			hidTouchRead(&touch);
-
-			// Circle pad and C-stick
-			circlePosition pos = {0};
-			hidCircleRead(&pos);
-
-			circlePosition cstick = {0};
-			if (isnew3ds)
-				hidCstickRead(&cstick);
-
-			int offset = 0;
-
-			// Copy into buffer
-			COPY_INTO(buffer, htonl(kHeld), &offset);
-
-			s16 stickMasks[] = {pos.dx, pos.dy, cstick.dx, cstick.dy, touch.px, touch.py};
-			for (int i = 0; i < 6; i++)
-				COPY_INTO(buffer, htons(stickMasks[i]), &offset);
-
-			// whether the buffer has been changed. Ignores the sequence number (-sizeof(u32))
-			bool changed = !isOldBufferSet || memcmp(buffer, oldBuffer, bufferLen - sizeof(u32)) != 0;
-			// if buffer is different from old buffer or old buffer is not set, send it
-			if (changed)
-			{
-				seqNr++;
-				COPY_INTO(buffer, htonl(seqNr), &offset);
-
-				// printf("\nkDown: %lu\nkHeld: %lu\nX: %d, Y: %d\n", kDown, kHeld, pos.dx, pos.dy);
-
-				// send
-
-
-				int sentBytes = sendto(mysock, buffer, bufferLen, 0, (const struct sockaddr *)&myAddr, sizeof(myAddr));
-
-				/*
-				if (sentBytes >= 0)
-					printf("Sent %d bytes\n", sentBytes);
-				else
-					printf("Failed to send. Error: %i\n", errno);
-				*/
-
-				isOldBufferSet = true;
-				swap(buffer, oldBuffer);
-			}
-		}
-		else
-			svcSleepThread(remaining_us * 1000LL);
-
-		/// svcSleepThread(1000000);
+		svcSleepThread(period_us);
 	}
+	/// svcSleepThread(1000000);
+
 }
 
 Thread t = 0;
@@ -235,7 +226,9 @@ void ask()
 		{
 			printf("Ignoring invalid address %s\n", buffer);
 		}
-	} else {
+	}
+	else
+	{
 		printf("Text input aborted. No change\n");
 	}
 
@@ -256,7 +249,6 @@ int main(int argc, char *argv[])
 	inet_pton(AF_INET, defaultAddr, &config.ip);
 	ask();
 	svcCreateMutex(&config.sync, false);
-	
 
 	s32 prio = 0;
 	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);

@@ -13,6 +13,8 @@
     "C_Cpp.default.compilerPath": "/opt/devkitpro/devkitARM/bin/arm-none-eabi-gcc",
     "C_Cpp.default.intelliSenseMode": "gcc-arm",
     "files.associations": {
+        "*.tscn": "godot-project",
+        "Makefile": "makefile",
         "fcntl.h": "c",
         "socket.h": "c",
         "3ds.h": "c",
@@ -21,7 +23,9 @@
         "alloca.h": "c",
         "time.h": "c",
         "stdarg.h": "c",
-        "types.h": "c"
+        "types.h": "c",
+        "compare": "c",
+        "cstdint": "c"
     },
     
 }
